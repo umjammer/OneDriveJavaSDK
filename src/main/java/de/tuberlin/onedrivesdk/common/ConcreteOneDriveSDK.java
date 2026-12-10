@@ -530,29 +530,28 @@ public class ConcreteOneDriveSDK implements OneDriveSDK {
         if (response.getStatusCode() != 202) {
             OneDriveError error = gson.fromJson(response.getBodyAsString(), OneDriveError.class);
             throw new OneDriveException("Request error: " + response.getStatusCode() + " " + error);
-        } else {
-            String redirectUrl = response.getHeader("Location");
-
-            do {
-                PreparedRequest contentRequest = new PreparedRequest(redirectUrl, PreparedRequestMethod.GET);
-                response = makeRequest(contentRequest);
-                try {
-                    Thread.sleep(500);
-                } catch (InterruptedException e) {
-                    throw new OneDriveException(e);
-                }
-                if (response.getStatusCode() == 303) {
-                    redirectUrl = response.getHeader("Location");
-                }
-            } while (response.getStatusCode() != 200 && response.getStatusCode() != 500);
-
-            if (response.getStatusCode() == 500) {
-                @SuppressWarnings("unchecked")
-                Map<String, String> copyStatus = gson.fromJson(response.getBodyAsString(), HashMap.class);
-                throw new OneDriveException("Item copy operation status: " + copyStatus.get("status"));
-            }
         }
 
+        // the monitor never loops forever, see CopyMonitor
+        CopyMonitor.Result result = new CopyMonitor(session.getClient()).monitor(response.getHeader("Location"));
+logger.log(Level.DEBUG, "copy done: " + result);
+        if (result.resourceId != null) {
+            // the "resourceId" is a graph style id that api.onedrive.com may not accept,
+            // so the new item is retrieved by the destination folder and the name (the copy fails on a name conflict)
+            String name = newName != null ? newName : getFileById(id).getName();
+            String itemUrl = String.format("drive/items/%s:/%s", destinationId, URLEncoder.encode(name, StandardCharsets.UTF_8).replace("+", "%20"));
+            response = makeRequest(new PreparedRequest(itemUrl, PreparedRequestMethod.GET));
+            if (!response.wasSuccess()) {
+                throw new OneDriveException("Request error: " + response.getStatusCode() + " " + response.getBodyAsString());
+            }
+            return (OneFile) ConcreteOneFile.fromJSON(response.getBodyAsString()).setApi(this);
+        } else if (result.itemJson != null) {
+            return (OneFile) ConcreteOneFile.fromJSON(result.itemJson).setApi(this);
+        }
+        response = makeRequest(new PreparedRequest(result.location, PreparedRequestMethod.GET));
+        if (!response.wasSuccess()) {
+            throw new OneDriveException("Request error: " + response.getStatusCode() + " " + response.getBodyAsString());
+        }
         return (OneFile) ConcreteOneFile.fromJSON(response.getBodyAsString()).setApi(this);
     }
 
